@@ -1,0 +1,5 @@
+{
+  "name": "Streamverse - Premium OTT Template",
+  "description": "A premium, all-devices-supported OTT platform template inspired by Toffee. It features a sticky header, sidebar, categorized content for movies, web series, and live TV, along with advanced search and filter functionalities. Built with React, TypeScript, and Tailwind CSS, simulating a Jellyfin API backend.",
+  "requestFramePermissions": []
+}
