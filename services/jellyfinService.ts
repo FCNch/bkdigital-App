@@ -1,123 +1,100 @@
-import type { ContentItem, MovieSubCategory, WebSeriesSubCategory } from '../types';
-import { JELLYFIN_SERVER, JELLYFIN_API_KEY, JELLYFIN_USER_ID, MOVIE_CATEGORY_IDS, WEB_SERIES_PARENT_ID, LIVE_TV_M3U_URL } from '../constants';
-import type { JellyfinBaseItemDto, JellyfinItemsResponse } from '../types';
+import { ContentItem } from '../types';
 
-// NOTE: For this to work, the Jellyfin server at JELLYFIN_SERVER must have CORS configured
-// to allow requests from the origin where this web app is served.
-// In a production environment, it's recommended to proxy API requests through your own backend
-// to hide the Jellyfin server address and API key from the client.
+// --- MOCK DATA ---
+const createMockMovies = (category: string, count: number): ContentItem[] =>
+    Array.from({ length: count }, (_, i) => ({
+        id: `${category}-movie-${i + 1}`,
+        title: `${category.charAt(0).toUpperCase() + category.slice(1)} Movie ${i + 1}`,
+        year: 2020 + (i % 5),
+        poster: `https://picsum.photos/seed/${category}movie${i}/400/600`,
+        overview: 'A thrilling tale of adventure and discovery in a world full of mystery. Follow our heroes as they navigate challenges and forge new destinies.',
+        studio: `Studio ${String.fromCharCode(65 + (i % 4))}`,
+        stream: 'http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4',
+        type: 'movie',
+    }));
 
-const apiHeaders = {
-    'Accept': 'application/json',
-    'X-Emby-Token': JELLYFIN_API_KEY,
+const createMockWebSeries = (count: number): ContentItem[] =>
+    Array.from({ length: count }, (_, i) => ({
+        id: `series-${i + 1}`,
+        title: `Web Series Title ${i + 1}`,
+        year: 2021 + (i % 4),
+        poster: `https://picsum.photos/seed/series${i}/400/600`,
+        overview: `This is the overview for Web Series ${i + 1}. It follows a compelling narrative arc over several episodes, exploring deep themes and character development.`,
+        studio: `Studio ${String.fromCharCode(65 + (i % 4))}`,
+        type: 'series',
+    }));
+
+const createMockEpisodes = (seriesId: string, count: number): ContentItem[] =>
+    Array.from({ length: count }, (_, i) => ({
+        id: `${seriesId}-episode-${i + 1}`,
+        title: `Episode ${i + 1}`,
+        poster: `https://picsum.photos/seed/${seriesId}ep${i}/400/225`,
+        stream: 'http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4',
+        type: 'episode',
+    }));
+
+const mockLiveTvChannels: ContentItem[] = [
+    { id: 'live-1', name: 'Channel One', tvgLogo: 'https://i.pravatar.cc/150?img=1', groupTitle: 'News', url: 'http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4', type: 'livetv', title: 'Channel One'},
+    { id: 'live-2', name: 'Sports Arena', tvgLogo: 'https://i.pravatar.cc/150?img=2', groupTitle: 'Sports', url: 'http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4', type: 'livetv', title: 'Sports Arena' },
+    { id: 'live-3', name: 'Movie Central', tvgLogo: 'https://i.pravatar.cc/150?img=3', groupTitle: 'Movies', url: 'http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4', type: 'livetv', title: 'Movie Central' },
+    { id: 'live-4', name: 'Kids Zone', tvgLogo: 'https://i.pravatar.cc/150?img=4', groupTitle: 'Kids', url: 'http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4', type: 'livetv', title: 'Kids Zone' },
+     { id: 'live-5', name: 'Music Hits', tvgLogo: 'https://i.pravatar.cc/150?img=5', groupTitle: 'Music', url: 'http://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4', type: 'livetv', title: 'Music Hits' },
+];
+
+const mockStudios = ['Studio A', 'Studio B', 'Studio C', 'Studio D'];
+
+const allMockContent = [
+    ...createMockMovies('bangla', 20),
+    ...createMockMovies('bollywood', 20),
+    ...createMockMovies('hollywood', 20),
+    ...createMockWebSeries(15),
+];
+
+// --- MOCK API FUNCTIONS ---
+
+const apiDelay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+export const getMovies = async (category: string): Promise<ContentItem[]> => {
+    await apiDelay(500);
+    console.log(`Fetching mock movies for category: ${category}`);
+    const movies = createMockMovies(category, 20);
+    return movies;
 };
 
-const buildImageUrl = (itemId: string, imageTag?: string): string => {
-    if (!imageTag) {
-        // Fallback image if none is available from Jellyfin
-        return `https://picsum.photos/seed/${itemId}/400/600`;
+export const getWebSeries = async (studio: string): Promise<ContentItem[]> => {
+    await apiDelay(500);
+    console.log(`Fetching mock web series for studio: ${studio}`);
+    const allSeries = createMockWebSeries(15);
+    if (studio === 'All') {
+        return allSeries;
     }
-    return `${JELLYFIN_SERVER}/Items/${itemId}/Images/Primary?tag=${imageTag}&fillHeight=600&fillWidth=400&quality=90`;
+    return allSeries.filter(series => series.studio === studio);
 };
 
-const mapJellyfinItemToContentItem = (item: JellyfinBaseItemDto): ContentItem => ({
-    id: item.Id,
-    title: item.Name,
-    imageUrl: buildImageUrl(item.Id, item.ImageTags?.Primary),
-    description: item.Overview || 'No description available.',
-    type: item.Type === 'Movie' ? 'movie' : (item.Type === 'Series' ? 'web-series' : 'live-tv'),
-    studio: item.Studios?.[0]?.Name || 'Unknown Studio',
-    year: item.ProductionYear,
-    rating: item.CommunityRating ? Math.round(item.CommunityRating * 10) / 10 : undefined,
-});
-
-const fetchFromJellyfin = async <T>(endpoint: string): Promise<T | null> => {
-    try {
-        const response = await fetch(`${JELLYFIN_SERVER}${endpoint}`, { headers: apiHeaders });
-        if (!response.ok) {
-            console.error(`Jellyfin API error: ${response.status} ${response.statusText}`);
-            const errorBody = await response.text();
-            console.error('Error Body:', errorBody);
-            return null;
-        }
-        return response.json() as Promise<T>;
-    } catch (error) {
-        console.error('Failed to fetch from Jellyfin API. Check server address and CORS settings.', error);
-        return null;
-    }
+export const getEpisodes = async (seriesId: string): Promise<ContentItem[]> => {
+    await apiDelay(300);
+    console.log(`Fetching mock episodes for seriesId: ${seriesId}`);
+    return createMockEpisodes(seriesId, 12);
 };
 
-const parseM3U = (m3uText: string): ContentItem[] => {
-    const lines = m3uText.split('\n');
-    const channels: ContentItem[] = [];
-
-    for (let i = 0; i < lines.length; i++) {
-        if (lines[i].startsWith('#EXTINF:')) {
-            const infoLine = lines[i];
-            const streamUrl = lines[i + 1]?.trim();
-
-            if (!streamUrl || streamUrl.startsWith('#')) {
-                continue; // Skip if there's no valid URL on the next line
-            }
-
-            const titleMatch = infoLine.match(/tvg-name="([^"]+)"/);
-            const fallbackTitleMatch = infoLine.match(/,([^,]+)$/);
-            const logoMatch = infoLine.match(/tvg-logo="([^"]+)"/);
-
-            const title = (titleMatch?.[1] || fallbackTitleMatch?.[1] || 'Unknown Channel').trim();
-            const imageUrl = logoMatch?.[1] || `https://picsum.photos/seed/${encodeURIComponent(title)}/400/600`; // Fallback image
-
-            channels.push({
-                id: streamUrl, // Use URL as a unique ID for live channels
-                title,
-                imageUrl,
-                description: `Live TV Channel: ${title}`,
-                type: 'live-tv',
-                studio: 'Live',
-            });
-        }
-    }
-    return channels;
+export const getStudios = async (): Promise<string[]> => {
+    await apiDelay(200);
+    console.log('Fetching mock studios');
+    return mockStudios;
 };
 
+export const getLiveTv = async (): Promise<ContentItem[]> => {
+    await apiDelay(400);
+    console.log('Fetching mock live TV channels');
+    return mockLiveTvChannels;
+};
 
-export class JellyfinService {
-    static async getMovies(category: MovieSubCategory): Promise<ContentItem[]> {
-        console.log(`Fetching movies for category from Jellyfin: ${category}`);
-        const parentId = MOVIE_CATEGORY_IDS[category];
-        if (!parentId) {
-            console.error(`No collection ID found for category: ${category}`);
-            return [];
-        }
-        const endpoint = `/Users/${JELLYFIN_USER_ID}/Items?ParentId=${parentId}&Recursive=true&IncludeItemTypes=Movie&Fields=PrimaryImageAspectRatio,Overview,ProductionYear,CommunityRating,Studios`;
-        
-        const data = await fetchFromJellyfin<JellyfinItemsResponse>(endpoint);
-        return data ? data.Items.map(mapJellyfinItemToContentItem) : [];
-    }
-
-    static async getWebSeries(category: WebSeriesSubCategory): Promise<ContentItem[]> {
-        console.log(`Fetching web series for category from Jellyfin: ${category}`);
-        // Note: The provided config has one ParentId for all web series.
-        // Client-side sorting/filtering could be applied for 'Trending', 'Originals', etc.
-        const endpoint = `/Users/${JELLYFIN_USER_ID}/Items?ParentId=${WEB_SERIES_PARENT_ID}&Recursive=true&IncludeItemTypes=Series&Fields=PrimaryImageAspectRatio,Overview,ProductionYear,CommunityRating,Studios`;
-
-        const data = await fetchFromJellyfin<JellyfinItemsResponse>(endpoint);
-        return data ? data.Items.map(mapJellyfinItemToContentItem) : [];
-    }
-
-    static async getLiveTvChannels(): Promise<ContentItem[]> {
-        console.log(`Fetching Live TV channels from M3U playlist: ${LIVE_TV_M3U_URL}`);
-        try {
-            const response = await fetch(LIVE_TV_M3U_URL);
-            if (!response.ok) {
-                console.error(`Failed to fetch M3U playlist: ${response.status} ${response.statusText}`);
-                return [];
-            }
-            const m3uText = await response.text();
-            return parseM3U(m3uText);
-        } catch (error) {
-            console.error('Error fetching or parsing M3U playlist:', error);
-            return [];
-        }
-    }
-}
+export const searchContent = async (query: string): Promise<ContentItem[]> => {
+    await apiDelay(600);
+    const trimmedQuery = query.trim().toLowerCase();
+    if (!trimmedQuery) return [];
+    console.log(`Searching mock content for: ${trimmedQuery}`);
+    return allMockContent.filter(item =>
+        item.title.toLowerCase().includes(trimmedQuery)
+    );
+};

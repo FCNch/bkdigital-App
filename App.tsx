@@ -1,103 +1,204 @@
-
-import React, { useState, useEffect, useCallback } from 'react';
-import { Header } from './components/Header';
-import { Sidebar } from './components/Sidebar';
-import { Footer } from './components/Footer';
-import { ContentGrid } from './components/ContentGrid';
-import { PlayerModal } from './components/PlayerModal';
-import { TabButton } from './components/TabButton';
-import { JellyfinService } from './services/jellyfinService';
-import type { ContentItem, ContentCategory, MovieSubCategory, WebSeriesSubCategory } from './types';
-import { MOVIE_SUB_CATEGORIES, WEB_SERIES_SUB_CATEGORIES } from './constants';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import Sidebar from './components/Sidebar';
+import Header from './components/Header';
+import ContentGrid from './components/ContentGrid';
+import Footer from './components/Footer';
+import PlayerModal from './components/PlayerModal';
+import { ContentItem } from './types';
+import * as JellyfinService from './services/jellyfinService';
+import TabButton from './components/TabButton';
+import AdvancedFilter from './components/AdvancedFilter';
+import { movieSubCategories, mainCategories } from './constants';
 
 const App: React.FC = () => {
-    const [activeCategory, setActiveCategory] = useState<ContentCategory>('Movies');
-    const [activeSubCategory, setActiveSubCategory] = useState<string>(MOVIE_SUB_CATEGORIES[0]);
+    const [sidebarOpen, setSidebarOpen] = useState(false);
+    const [activeCategory, setActiveCategory] = useState<string>('movies');
+    const [activeSubCategory, setActiveSubCategory] = useState<string>('bangla');
+    const [activeStudio, setActiveStudio] = useState<string>('All');
     const [content, setContent] = useState<ContentItem[]>([]);
     const [isLoading, setIsLoading] = useState<boolean>(true);
-    const [selectedContent, setSelectedContent] = useState<ContentItem | null>(null);
-    const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
+    const [contentTitle, setContentTitle] = useState<string>('');
+    const [searchQuery, setSearchQuery] = useState('');
+    const [studios, setStudios] = useState<string[]>([]);
+    const [selectedItem, setSelectedItem] = useState<ContentItem | null>(null);
 
-    const fetchContent = useCallback(async () => {
-        setIsLoading(true);
-        try {
-            let data: ContentItem[] = [];
-            switch (activeCategory) {
-                case 'Movies':
-                    data = await JellyfinService.getMovies(activeSubCategory as MovieSubCategory);
-                    break;
-                case 'Web Series':
-                    data = await JellyfinService.getWebSeries(activeSubCategory as WebSeriesSubCategory);
-                    break;
-                case 'Live TV':
-                    data = await JellyfinService.getLiveTvChannels();
-                    break;
-                default:
-                    data = [];
-            }
-            setContent(data);
-        } catch (error) {
-            console.error("Failed to fetch content:", error);
-            setContent([]);
-        } finally {
-            setIsLoading(false);
-        }
-    }, [activeCategory, activeSubCategory]);
+    const [liveTvChannels, setLiveTvChannels] = useState<ContentItem[]>([]);
+    const [activeLiveChannel, setActiveLiveChannel] = useState<ContentItem | null>(null);
+    const livePlayerRef = useRef<any>(null);
+    const [liveSearch, setLiveSearch] = useState('');
 
     useEffect(() => {
-        fetchContent();
-    }, [fetchContent]);
+        JellyfinService.getStudios().then(setStudios);
+        JellyfinService.getLiveTv().then(channels => {
+            setLiveTvChannels(channels);
+            if (channels.length > 0) {
+                setActiveLiveChannel(channels[0]);
+            }
+        });
+    }, []);
 
-    const handleCategoryChange = (category: ContentCategory) => {
-        setActiveCategory(category);
-        if (category === 'Movies') setActiveSubCategory(MOVIE_SUB_CATEGORIES[0]);
-        else if (category === 'Web Series') setActiveSubCategory(WEB_SERIES_SUB_CATEGORIES[0]);
-        else setActiveSubCategory('');
+    const loadContent = useCallback(async () => {
+        setIsLoading(true);
+
+        if (searchQuery.trim()) {
+            setContentTitle(`Search results for "${searchQuery}"`);
+            const results = await JellyfinService.searchContent(searchQuery);
+            setContent(results);
+            setIsLoading(false);
+            return;
+        }
+
+        let data: ContentItem[] = [];
+        if (activeCategory === 'movies') {
+            const catName = movieSubCategories.find(c => c.id === activeSubCategory)?.name || 'Movies';
+            setContentTitle(`${catName} Movies`);
+            data = await JellyfinService.getMovies(activeSubCategory);
+        } else if (activeCategory === 'webseries') {
+            setContentTitle(activeStudio === 'All' ? 'All Web Series' : `${activeStudio} Series`);
+            data = await JellyfinService.getWebSeries(activeStudio);
+        } else if (activeCategory === 'livetv') {
+             setContentTitle("Live TV Channels");
+             data = liveTvChannels; // Already loaded
+        }
+        setContent(data);
+        setIsLoading(false);
+    }, [activeCategory, activeSubCategory, activeStudio, searchQuery, liveTvChannels]);
+
+    useEffect(() => {
+        loadContent();
+    }, [loadContent]);
+
+    useEffect(() => {
+        if (activeCategory === 'livetv' && activeLiveChannel) {
+            if (livePlayerRef.current) {
+                livePlayerRef.current.destroy();
+            }
+            const newPlayer = new (window as any).Playerjs({
+                id: 'live-player-container',
+                file: activeLiveChannel.url,
+                autoplay: true,
+                fluid: true,
+            });
+            livePlayerRef.current = newPlayer;
+        }
+
+        return () => {
+            if (livePlayerRef.current) {
+                livePlayerRef.current.destroy();
+                livePlayerRef.current = null;
+            }
+        };
+    }, [activeCategory, activeLiveChannel]);
+
+
+    const handleCategoryChange = (catId: string) => {
+        setSearchQuery('');
+        setActiveCategory(catId);
+        if (catId === 'movies') setActiveSubCategory('bangla');
+        if (catId === 'webseries') setActiveStudio('All');
+    };
+
+    const handleSearch = (query: string) => {
+        setSearchQuery(query);
+        if (query.trim()) {
+            setActiveCategory('search');
+        } else {
+            setActiveCategory('movies'); // Revert to default
+        }
     };
     
-    const renderSubCategoryTabs = () => {
-        let tabs: string[] = [];
-        if (activeCategory === 'Movies') tabs = MOVIE_SUB_CATEGORIES;
-        if (activeCategory === 'Web Series') tabs = WEB_SERIES_SUB_CATEGORIES;
-
-        if(tabs.length === 0) return null;
-
-        return (
-            <div className="flex items-center space-x-2 md:space-x-4 px-4 md:px-8 mb-6 overflow-x-auto pb-2">
-                {tabs.map(tab => (
-                    <TabButton
-                        key={tab}
-                        label={tab}
-                        isActive={activeSubCategory === tab}
-                        onClick={() => setActiveSubCategory(tab)}
-                    />
-                ))}
-            </div>
-        );
-    };
+    const filteredLiveTv = liveTvChannels.filter(ch => ch.name?.toLowerCase().includes(liveSearch.toLowerCase()));
 
     return (
-        <div className="flex h-screen bg-gray-900 font-sans">
-            <Sidebar activeCategory={activeCategory} onCategoryChange={handleCategoryChange} isOpen={sidebarOpen} setIsOpen={setSidebarOpen} />
+        <div className="flex h-screen font-sans">
+            <Sidebar
+                sidebarOpen={sidebarOpen}
+                setSidebarOpen={setSidebarOpen}
+                activeCategory={activeCategory}
+                onCategoryChange={handleCategoryChange}
+            />
             <div className="flex-1 flex flex-col overflow-hidden">
-                <Header onMenuClick={() => setSidebarOpen(!sidebarOpen)} />
+                <Header 
+                    sidebarOpen={sidebarOpen} 
+                    setSidebarOpen={setSidebarOpen} 
+                    searchQuery={searchQuery}
+                    onSearch={handleSearch}
+                />
                 <main className="flex-1 overflow-y-auto">
                     <div className="py-6">
-                        {renderSubCategoryTabs()}
-                        <ContentGrid
-                            title={`${activeSubCategory} ${activeCategory}`}
-                            items={content}
-                            isLoading={isLoading}
-                            onItemClick={setSelectedContent}
-                        />
+                         {(activeCategory === 'movies' || activeCategory === 'webseries') && (
+                            <div className="flex items-center justify-between px-4 md:px-8 mb-6">
+                                <div className="flex items-center space-x-2 md:space-x-4 overflow-x-auto pb-2">
+                                    {activeCategory === 'movies' && movieSubCategories.map(sub => (
+                                        <TabButton
+                                            key={sub.id}
+                                            onClick={() => setActiveSubCategory(sub.id)}
+                                            isActive={activeSubCategory === sub.id}
+                                        >
+                                            {sub.name}
+                                        </TabButton>
+                                    ))}
+                                    {activeCategory === 'webseries' && (
+                                        <AdvancedFilter
+                                            type="dropdown"
+                                            label="Studio"
+                                            activeItem={activeStudio}
+                                            items={['All', ...studios]}
+                                            onItemChange={setActiveStudio}
+                                        />
+                                    )}
+                                </div>
+                                <AdvancedFilter type="button" label="Filter" />
+                            </div>
+                        )}
+
+                        {activeCategory !== 'livetv' ? (
+                             <ContentGrid
+                                title={contentTitle}
+                                items={content}
+                                isLoading={isLoading}
+                                onCardClick={setSelectedItem}
+                            />
+                        ) : (
+                            <div className="mt-8 px-4 md:px-8">
+                                <div className="flex flex-col md:flex-row gap-6">
+                                   <div className="md:w-3/4">
+                                      <div id="live-player-container" className="aspect-video bg-black rounded-lg shadow-lg"></div>
+                                   </div>
+                                   <div className="md:w-1/4">
+                                       <div className="bg-gray-800 rounded-lg p-4 h-[50vh] flex flex-col">
+                                           <input 
+                                                type="text" 
+                                                value={liveSearch}
+                                                onChange={(e) => setLiveSearch(e.target.value)}
+                                                placeholder="Search channels..." 
+                                                className="w-full bg-gray-700 border border-gray-600 text-white rounded-md py-2 px-3 mb-4 focus:outline-none focus:ring-2 ring-purple-500"
+                                            />
+                                           <div className="flex-1 overflow-y-auto">
+                                                {filteredLiveTv.map((channel, index) => (
+                                                   <button 
+                                                        key={index} 
+                                                        onClick={() => setActiveLiveChannel(channel)} 
+                                                        className={`w-full text-left flex items-center p-2 rounded-md hover:bg-gray-700 transition-colors ${activeLiveChannel?.url === channel.url ? 'bg-purple-600 text-white' : ''}`}
+                                                    >
+                                                       <img src={channel.tvgLogo} alt="" className="w-10 h-10 rounded-md mr-3 object-contain bg-gray-700" onError={(e) => (e.currentTarget.style.display = 'none')} />
+                                                       <span className="truncate">{channel.name}</span>
+                                                   </button>
+                                               ))}
+                                           </div>
+                                       </div>
+                                   </div>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 </main>
                 <Footer />
             </div>
-            {selectedContent && (
+            {selectedItem && (
                 <PlayerModal
-                    item={selectedContent}
-                    onClose={() => setSelectedContent(null)}
+                    item={selectedItem}
+                    onClose={() => setSelectedItem(null)}
                 />
             )}
         </div>
